@@ -1,0 +1,45 @@
+# The example server behind Caddy, which gets a certificate for DOMAIN from Let's Encrypt.
+# Copy .env.example to .env and fill it in first.
+
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+      APPROVAL_PASSWORD: ${APPROVAL_PASSWORD:?set APPROVAL_PASSWORD in .env}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      # Caddy passes on the address of the client, which the password rate limit needs.
+      TRUSTED_PROXIES: 172.30.0.2
+    volumes:
+      - state:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks:
+      default:
+        ipv4_address: 172.30.0.2
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          # Addresses that Docker hands out itself, so that it cannot give away Caddy's.
+          ip_range: 172.30.0.128/25
+
+volumes:
+  state:
+  caddy-data:

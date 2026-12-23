@@ -1,0 +1,38 @@
+[project]
+name = "mcp-oauth-starter"
+version = "0.1.0"
+description = "Password-approved OAuth for a self-hosted MCP server with one user"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Conner Brennick" }]
+requires-python = ">=3.11"
+dependencies = [
+    # FastMCP may change its extension points in a minor release, so widen this deliberately.
+    "fastmcp>=4.2,<4.3",
+    "mcp>=2.4,<3",
+    "pydantic>=2.12",
+    "starlette>=1.2",
+]
+
+[project.optional-dependencies]
+dev = ["httpx2>=2.10", "mypy>=1.18", "pytest>=8", "ruff>=0.14"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+anyio_mode = "auto"
+
+[tool.mypy]
+strict = true
+files = ["src", "examples", "tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "PT"]
