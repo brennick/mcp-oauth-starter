@@ -85,16 +85,62 @@ def test_refresh_replaces_both_tokens(app: App, client_id: str) -> None:
     assert app.refresh(client_id, new["refresh_token"]).status_code == 200
 
 
-def test_replayed_refresh_token_revokes_the_connection(app: App, client_id: str) -> None:
+def test_refreshing_twice_at_once_returns_the_same_tokens(
+    app: App, clock: Clock, client_id: str
+) -> None:
+    old = app.connect(client_id)
+    new = app.refresh(client_id, old["refresh_token"]).json()
+
+    clock.advance(seconds=55)
+    assert app.refresh(client_id, old["refresh_token"]).json() == new
+
+    assert app.call(new["access_token"]).status_code == 200
+    assert app.refresh(client_id, new["refresh_token"]).status_code == 200
+
+
+def test_replayed_refresh_token_revokes_the_connection(
+    app: App, clock: Clock, client_id: str
+) -> None:
     old = app.connect(client_id)
     new = app.refresh(client_id, old["refresh_token"]).json()
     other = app.connect(client_id)
 
+    clock.advance(seconds=61)
     assert app.refresh(client_id, old["refresh_token"]).json()["error"] == "invalid_grant"
 
     assert app.call(new["access_token"]).status_code == 401
     assert app.refresh(client_id, new["refresh_token"]).json()["error"] == "invalid_grant"
     assert app.call(other["access_token"]).status_code == 200
+
+
+def test_only_the_last_replaced_refresh_token_may_be_repeated(app: App, client_id: str) -> None:
+    first = app.connect(client_id)
+    second = app.refresh(client_id, first["refresh_token"]).json()
+    third = app.refresh(client_id, second["refresh_token"]).json()
+
+    assert app.refresh(client_id, first["refresh_token"]).json()["error"] == "invalid_grant"
+
+    assert app.call(third["access_token"]).status_code == 401
+
+
+def test_revoked_connection_cannot_be_brought_back_by_repeating_a_refresh(
+    app: App, client_id: str
+) -> None:
+    old = app.connect(client_id)
+    new = app.refresh(client_id, old["refresh_token"]).json()
+
+    app.http.post("/revoke", data={"client_id": client_id, "token": new["refresh_token"]})
+
+    assert app.refresh(client_id, old["refresh_token"]).json()["error"] == "invalid_grant"
+
+
+def test_another_client_cannot_repeat_a_refresh(app: App, client_id: str) -> None:
+    old = app.connect(client_id)
+    new = app.refresh(client_id, old["refresh_token"]).json()
+
+    assert app.refresh(app.client_id(), old["refresh_token"]).json()["error"] == "invalid_grant"
+
+    assert app.call(new["access_token"]).status_code == 200
 
 
 def test_another_client_can_neither_use_nor_revoke_a_refresh_token(

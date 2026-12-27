@@ -53,6 +53,7 @@ MIN_PASSWORD_LENGTH = 16
 PASSWORD_ATTEMPTS_PER_MINUTE = 5
 SIGN_IN_SECONDS = 10 * 60
 CODE_SECONDS = 60
+REFRESH_RETRY_SECONDS = 60
 MAX_SIGN_INS = 1000
 MAX_UNUSED_CLIENTS = 100
 MAX_CLIENT_BYTES = 4096
@@ -65,6 +66,15 @@ class SignIn:
 
     client: Client
     params: AuthorizationParams
+
+
+@dataclass(frozen=True)
+class Refreshed:
+    """The answer to a refresh, and the hash of the refresh token that it replaced."""
+
+    old_token_hash: str
+    tokens: OAuthToken
+    repeat_until: float
 
 
 class SingleUserOAuthProvider(OAuthProvider):
@@ -119,6 +129,9 @@ class SingleUserOAuthProvider(OAuthProvider):
         # Password accepted. Only the browser that sent the password learns this key.
         self._approved = ExpiringMap[SignIn](seconds=SIGN_IN_SECONDS, max_items=MAX_SIGN_INS)
         self._codes = ExpiringMap[SignIn](seconds=CODE_SECONDS, max_items=MAX_SIGN_INS)
+        # What each connection's last refresh returned, in case the client asks again. Only here,
+        # so that no token is ever written to disk.
+        self._refreshed: dict[str, Refreshed] = {}
 
     # Clients
 
@@ -231,6 +244,9 @@ class SingleUserOAuthProvider(OAuthProvider):
     # A grant is one approved connection. Its ID is derived from the authorization code and is the
     # first part of each of its tokens, so a code or refresh token that is presented again after it
     # was used still leads to the grant it belonged to, and the grant can be revoked.
+    #
+    # A refresh token that was replaced moments ago is no sign of theft. Clients refresh twice at
+    # once, or ask again after losing the response. They get the same tokens as the first time.
 
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
@@ -267,7 +283,10 @@ class SingleUserOAuthProvider(OAuthProvider):
         # token is no sign of theft, so it must not get as far as the replay check.
         if grant is None or grant.client_id != client.client_id or not rest.startswith("refresh."):
             return None
-        if not hmac.compare_digest(_sha256(refresh_token), grant.refresh_token_hash):
+        if (
+            not hmac.compare_digest(_sha256(refresh_token), grant.refresh_token_hash)
+            and self._repeated_refresh(grant_id, refresh_token) is None
+        ):
             self._revoke_replayed(grant_id, client)
             return None
         if grant.refresh_expires_at <= time.time():
@@ -282,9 +301,29 @@ class SingleUserOAuthProvider(OAuthProvider):
     async def exchange_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
+        grant_id = refresh_token.token.partition(".")[0]
+        repeated = self._repeated_refresh(grant_id, refresh_token.token)
+        if repeated is not None:
+            return repeated
         if await self.load_refresh_token(client, refresh_token.token) is None:
             raise TokenError("invalid_grant", "refresh token was already used")
-        return self._issue_tokens(refresh_token.token.partition(".")[0], refresh_token.client_id)
+        tokens = self._issue_tokens(grant_id, refresh_token.client_id)
+        self._refreshed[grant_id] = Refreshed(
+            old_token_hash=_sha256(refresh_token.token),
+            tokens=tokens,
+            repeat_until=time.monotonic() + REFRESH_RETRY_SECONDS,
+        )
+        return tokens
+
+    def _repeated_refresh(self, grant_id: str, refresh_token: str) -> OAuthToken | None:
+        """What this token was exchanged for, if it was the last one replaced, moments ago."""
+        now = time.monotonic()
+        for key in [key for key, last in self._refreshed.items() if last.repeat_until <= now]:
+            del self._refreshed[key]
+        last = self._refreshed.get(grant_id)
+        if last is None or not hmac.compare_digest(_sha256(refresh_token), last.old_token_hash):
+            return None
+        return last.tokens
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         grant = self._file.state.grants.get(token.partition(".")[0])
@@ -336,6 +375,7 @@ class SingleUserOAuthProvider(OAuthProvider):
             self._revoke(grant_id)
 
     def _revoke(self, grant_id: str) -> None:
+        self._refreshed.pop(grant_id, None)
         if self._file.state.grants.pop(grant_id, None) is not None:
             self._file.save()
 
