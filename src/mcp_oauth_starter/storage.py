@@ -10,13 +10,15 @@ from mcp_oauth_starter.clients import Client
 
 
 class Grant(BaseModel):
-    """One approved connection. Only hashes of its current tokens are kept."""
+    """One approved connection. Only hashes of its tokens are kept."""
 
     client_id: str
     access_token_hash: str
     access_expires_at: int
     refresh_token_hash: str
     refresh_expires_at: int
+    # The refresh token before this one, until the client uses a token that replaced it.
+    replaced_refresh_token_hash: str | None = None
 
 
 class State(BaseModel):

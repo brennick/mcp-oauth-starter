@@ -98,11 +98,56 @@ def test_refreshing_twice_at_once_returns_the_same_tokens(
     assert app.refresh(client_id, new["refresh_token"]).status_code == 200
 
 
+def test_client_that_never_got_its_new_tokens_can_try_again(
+    make_app: AppFactory, clock: Clock
+) -> None:
+    app = make_app()
+    client_id = app.client_id()
+    old = app.connect(client_id)
+
+    for _ in range(2):
+        assert app.refresh(client_id, old["refresh_token"]).status_code == 200, "never arrives"
+        clock.advance(minutes=15)
+        app = make_app()
+    new = app.refresh(client_id, old["refresh_token"]).json()
+
+    assert app.call(new["access_token"]).status_code == 200
+    app = make_app()
+    assert app.refresh(client_id, old["refresh_token"]).json()["error"] == "invalid_grant"
+    assert app.call(new["access_token"]).status_code == 401
+
+
+def test_refreshing_with_the_new_token_also_retires_the_old_one(
+    app: App, clock: Clock, client_id: str
+) -> None:
+    first = app.connect(client_id)
+    second = app.refresh(client_id, first["refresh_token"]).json()
+    app.refresh(client_id, second["refresh_token"])
+
+    clock.advance(seconds=61)
+    assert app.refresh(client_id, first["refresh_token"]).json()["error"] == "invalid_grant"
+
+
+def test_tokens_that_were_replaced_unused_revoke_the_connection(
+    app: App, clock: Clock, client_id: str
+) -> None:
+    old = app.connect(client_id)
+    stolen = app.refresh(client_id, old["refresh_token"]).json()
+    clock.advance(seconds=61)
+    new = app.refresh(client_id, old["refresh_token"]).json()
+
+    assert app.call(stolen["access_token"]).status_code == 401
+    assert app.refresh(client_id, stolen["refresh_token"]).json()["error"] == "invalid_grant"
+
+    assert app.call(new["access_token"]).status_code == 401
+
+
 def test_replayed_refresh_token_revokes_the_connection(
     app: App, clock: Clock, client_id: str
 ) -> None:
     old = app.connect(client_id)
     new = app.refresh(client_id, old["refresh_token"]).json()
+    assert app.call(new["access_token"]).status_code == 200
     other = app.connect(client_id)
 
     clock.advance(seconds=61)

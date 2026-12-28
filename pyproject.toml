@@ -1,6 +1,6 @@
 [project]
 name = "mcp-oauth-starter"
-version = "0.1.1"
+version = "0.1.2"
 description = "Password-approved OAuth for a self-hosted MCP server with one user"
 readme = "README.md"
 license = "MIT"

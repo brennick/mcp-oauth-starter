@@ -102,13 +102,13 @@ Caddy gets the certificate. Your MCP server is at `https://<DOMAIN>/mcp`.
 3. The app opens `/authorize` in your browser. The request is checked and the browser goes to `/approve`.
 4. You check who is asking and type the password. The browser returns to the app with a code that works once, within a minute.
 5. The app trades the code for an access token that lasts an hour and a refresh token that lasts 30 days.
-6. Each refresh replaces both tokens and starts the 30 days again. Asking again with the old refresh token within a minute returns the same new tokens.
+6. Each refresh replaces both tokens and starts the 30 days again. The old refresh token works until the app uses one of the new tokens.
 
 ## Security choices
 
 - **Password.** It has to be at least 16 characters and is compared in constant time. Each address gets five attempts a minute. That slows guessing down but the real protection is a random password.
 - **Approval page.** It shows the address that access goes to, since apps can pick any name, and warns you when that is just an app on your own computer. Nothing is remembered between approvals, so another site can't approve for you, and the page can't be put in a frame.
-- **Stolen codes and tokens.** If a used code or an old refresh token is presented again, that connection is revoked. The refresh token that was just replaced is an exception for one minute, because apps refresh twice at once or lose the response and try again. Someone who stole that token could use it unnoticed in that minute.
+- **Stolen codes and tokens.** If a used code or an old refresh token is presented again, that connection is revoked. The refresh token that was just replaced is an exception. It works until the app uses one of the new tokens, because an app that gave up waiting for the response only has the old one. It always works for the first minute, because apps refresh twice at once. Someone who stole that token could use it in that time.
 - **Storage.** Only hashes of tokens are saved. The file is readable only by the user the server runs as.
 - **Request headers.** URLs in the metadata come from `base_url`, never from the request. The example ignores `X-Forwarded-For` unless you list your proxy in `TRUSTED_PROXIES`. Without that, everyone behind the proxy shares one attempt limit. Copy its Uvicorn settings into your own server, because Uvicorn trusts that header from localhost by default.
 - **Redirects.** They must use HTTPS or point to your own computer.
@@ -118,7 +118,6 @@ Caddy gets the certificate. Your MCP server is at `https://<DOMAIN>/mcp`.
 
 - It runs as one process. Two workers would overwrite each other's state file.
 - Anyone can start a sign-in, and anyone can register an app while `/register` is on. Only the newest of each are kept, so a flood could interrupt a sign-in that is in progress. If your clients use metadata documents, as Claude does, turn registration off with `allow_registration=False`.
-- The new tokens are kept in memory for that minute, never on disk. If the server restarts between two tries of the same refresh, the second looks like a stolen token and you have to approve the app again.
 - Apps that redirect to a custom scheme like `myapp://` are refused, because the MCP spec only allows HTTPS and localhost.
 - The example refuses requests from other websites, so an MCP client that runs inside a web page can't connect to it.
 - Changing the password does not disconnect anyone. To disconnect everything, stop the server and delete the state file.

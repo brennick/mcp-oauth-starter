@@ -245,8 +245,9 @@ class SingleUserOAuthProvider(OAuthProvider):
     # first part of each of its tokens, so a code or refresh token that is presented again after it
     # was used still leads to the grant it belonged to, and the grant can be revoked.
     #
-    # A refresh token that was replaced moments ago is no sign of theft. Clients refresh twice at
-    # once, or ask again after losing the response. They get the same tokens as the first time.
+    # Two uses of a replaced refresh token are no sign of theft. A client that never received the
+    # new tokens, because it gave up waiting for them, only has the old one. So that one works until
+    # a new token is used. And a client that refreshes twice at once gets the same answer twice.
 
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
@@ -283,9 +284,11 @@ class SingleUserOAuthProvider(OAuthProvider):
         # token is no sign of theft, so it must not get as far as the replay check.
         if grant is None or grant.client_id != client.client_id or not rest.startswith("refresh."):
             return None
+        token_hash = _sha256(refresh_token)
         if (
-            not hmac.compare_digest(_sha256(refresh_token), grant.refresh_token_hash)
-            and self._repeated_refresh(grant_id, refresh_token) is None
+            not hmac.compare_digest(token_hash, grant.refresh_token_hash)
+            and not hmac.compare_digest(token_hash, grant.replaced_refresh_token_hash or "")
+            and self._repeated_refresh(grant_id, token_hash) is None
         ):
             self._revoke_replayed(grant_id, client)
             return None
@@ -302,26 +305,27 @@ class SingleUserOAuthProvider(OAuthProvider):
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
         grant_id = refresh_token.token.partition(".")[0]
-        repeated = self._repeated_refresh(grant_id, refresh_token.token)
+        token_hash = _sha256(refresh_token.token)
+        repeated = self._repeated_refresh(grant_id, token_hash)
         if repeated is not None:
             return repeated
         if await self.load_refresh_token(client, refresh_token.token) is None:
             raise TokenError("invalid_grant", "refresh token was already used")
-        tokens = self._issue_tokens(grant_id, refresh_token.client_id)
+        tokens = self._issue_tokens(grant_id, refresh_token.client_id, replaces=token_hash)
         self._refreshed[grant_id] = Refreshed(
-            old_token_hash=_sha256(refresh_token.token),
+            old_token_hash=token_hash,
             tokens=tokens,
             repeat_until=time.monotonic() + REFRESH_RETRY_SECONDS,
         )
         return tokens
 
-    def _repeated_refresh(self, grant_id: str, refresh_token: str) -> OAuthToken | None:
+    def _repeated_refresh(self, grant_id: str, token_hash: str) -> OAuthToken | None:
         """What this token was exchanged for, if it was the last one replaced, moments ago."""
         now = time.monotonic()
         for key in [key for key, last in self._refreshed.items() if last.repeat_until <= now]:
             del self._refreshed[key]
         last = self._refreshed.get(grant_id)
-        if last is None or not hmac.compare_digest(_sha256(refresh_token), last.old_token_hash):
+        if last is None or not hmac.compare_digest(token_hash, last.old_token_hash):
             return None
         return last.tokens
 
@@ -333,6 +337,10 @@ class SingleUserOAuthProvider(OAuthProvider):
             or grant.access_expires_at <= time.time()
         ):
             return None
+        if grant.replaced_refresh_token_hash is not None:
+            # The client has its new tokens, so from here on only a thief would use the old one.
+            grant.replaced_refresh_token_hash = None
+            self._file.save()
         return AccessToken(
             token=token,
             client_id=grant.client_id,
@@ -344,7 +352,9 @@ class SingleUserOAuthProvider(OAuthProvider):
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         self._revoke(token.token.partition(".")[0])
 
-    def _issue_tokens(self, grant_id: str, client_id: str) -> OAuthToken:
+    def _issue_tokens(
+        self, grant_id: str, client_id: str, replaces: str | None = None
+    ) -> OAuthToken:
         """Replace whatever tokens the grant had before."""
         now = int(time.time())
         access_token = f"{grant_id}.access.{secrets.token_urlsafe(32)}"
@@ -358,6 +368,7 @@ class SingleUserOAuthProvider(OAuthProvider):
             access_expires_at=now + self._access_token_seconds,
             refresh_token_hash=_sha256(refresh_token),
             refresh_expires_at=now + self._refresh_token_seconds,
+            replaced_refresh_token_hash=replaces,
         )
         self._file.save()
         return OAuthToken(
